@@ -42,10 +42,10 @@ h2{font-size:22px} h3{font-size:18px}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(240,124,108,.6)}100%{box-shadow:0 0 0 18px rgba(240,124,108,0)}}
 
 /* top bar */
-.top{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.top{display:flex;align-items:center;gap:8px 10px;margin-bottom:16px;flex-wrap:wrap}
 .logo{font-weight:900;font-size:20px;letter-spacing:-.3px}
 .logo b{color:var(--coral)}
-.pill{background:#fff;border-radius:999px;padding:6px 14px;font-weight:700;box-shadow:var(--shadow);display:inline-flex;gap:6px;align-items:center}
+.pill{white-space:nowrap;background:#fff;border-radius:999px;padding:6px 14px;font-weight:700;box-shadow:var(--shadow);display:inline-flex;gap:6px;align-items:center}
 
 /* lily */
 .lily{display:flex;gap:16px;align-items:flex-start}
@@ -179,6 +179,14 @@ table.st{width:100%;border-collapse:collapse;font-size:14px}
 table.st td,table.st th{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left}
 label.set{display:flex;align-items:center;gap:10px;padding:8px 0}
 
+.login{max-width:680px;margin:30px auto;text-align:center}
+.login .lava{width:150px;height:150px;border-radius:30px;object-fit:cover;box-shadow:0 0 0 5px #fff,0 10px 26px rgba(63,143,112,.25)}
+.ulist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin:18px 0}
+.ucard{background:#FAF6F0;border:2px solid var(--line);border-radius:18px;padding:16px 10px;display:flex;flex-direction:column;align-items:center;gap:4px;transition:transform .1s,border-color .15s}
+.ucard:hover{border-color:var(--mint);transform:translateY(-2px)}
+.uav{width:54px;height:54px;border-radius:50%;background:linear-gradient(135deg,var(--mint),var(--mint-d));color:#fff;font-weight:900;font-size:24px;display:flex;align-items:center;justify-content:center;margin:0 auto}
+.uav.big{width:72px;height:72px;font-size:32px}
+.un{font-weight:900;font-size:18px}
 @media print{body *{visibility:hidden}.ov .modal,.ov .modal *,.done-hero,.done-hero *{visibility:visible}.btn{display:none!important}}
 @media (max-width:860px){
   .lesson{grid-template-columns:1fr}
@@ -189,6 +197,8 @@ label.set{display:flex;align-items:center;gap:10px;padding:8px 0}
   .grid2{grid-template-columns:1fr}
   .hero .lily .ava{width:120px;height:120px}
   .week .wl{width:86px}
+  .logo{font-size:17px;width:100%}
+  .pill{padding:5px 11px;font-size:14px}
 }
 </style>
 </head>
@@ -8833,13 +8843,30 @@ function h(html){const t=document.createElement("template");t.innerHTML=html.tri
 function toast(msg){const t=h(`<div class="toast">${esc(msg)}</div>`);document.body.appendChild(t);setTimeout(()=>t.remove(),2200);}
 
 /* ========== 저장 ========== */
-const KEY = "lily_english_90_v1";
+/* 학습자(프로필) 계정: 계정 목록은 ACC_KEY, 학습자별 진도는 lily_english_90_u_{id} 에 따로 저장 */
+const ACC_KEY="lily_english_90_accounts", OLD_KEY="lily_english_90_v1";
+const stateKey=id=>"lily_english_90_u_"+id;
+let KEY=null;
 const DEFAULT_STATE = ()=>({v:1,name:"",points:0,days:{},rewards:[],pin:null,
   streak:{last:null,count:0},
   settings:{rate:0.9,showKo:false,onePerDay:true,voice:""}});
-let S = load();
+let S = DEFAULT_STATE();
 function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.v)return Object.assign(DEFAULT_STATE(),s,{settings:Object.assign(DEFAULT_STATE().settings,s.settings||{})});}catch(e){}return DEFAULT_STATE();}
-function save(){localStorage.setItem(KEY,JSON.stringify(S));}
+function save(){if(KEY)localStorage.setItem(KEY,JSON.stringify(S));}
+function loadAcc(){try{const a=JSON.parse(localStorage.getItem(ACC_KEY));if(a&&Array.isArray(a.users))return a;}catch(e){}return {v:1,users:[],last:null};}
+let ACC=loadAcc();
+function saveAcc(){localStorage.setItem(ACC_KEY,JSON.stringify(ACC));}
+function newId(){return "u"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+(function migrate(){ /* 예전 단일 진도 → 첫 번째 학습자로 옮기기 (비밀번호는 첫 로그인 때 새로 정함) */
+  const old=localStorage.getItem(OLD_KEY);if(!old)return;
+  try{const st=JSON.parse(old);if(st&&st.v){const id=newId();ACC.users.push({id,name:st.name||"학습자",pw:null,created:todayStr()});
+    localStorage.setItem(stateKey(id),old);saveAcc();}}catch(e){}
+  localStorage.removeItem(OLD_KEY);})();
+function peekState(id){try{return JSON.parse(localStorage.getItem(stateKey(id)))||{};}catch(e){return {};}}
+async function hashPw(id,pw){const txt="lily90:"+id+":"+pw;
+  try{if(window.crypto&&crypto.subtle){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(txt));return "h:"+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}}catch(e){}
+  let h=5381;for(const c of txt)h=((h<<5)+h+c.charCodeAt(0))|0;return "s:"+h;}
+function curUser(){return ACC.users.find(u=>KEY===stateKey(u.id));}
 function dayRec(n){return S.days[n]||(S.days[n]={sections:{},done:false});}
 function isDone(n){return !!(S.days[n]&&S.days[n].done);}
 function lastDoneDay(){let m=0;for(const k in S.days)if(S.days[k].done)m=Math.max(m,+k);return m;}
@@ -8959,7 +8986,7 @@ function home(){
   app.innerHTML=`
   <div class="top"><div class="logo">Lily <b>English</b> 90</div><div class="sp"></div>
     <span class="pill">⭐ ${S.points}점</span><span class="pill">🔥 ${S.streak.count}일</span>
-    <button class="pill" id="goParent">👩 엄마 메뉴</button></div>
+    <button class="pill" id="goParent">👩 엄마 메뉴</button><button class="pill" id="logout" title="다른 학습자로 바꾸기">👤 ${esc(S.name||"학습자")} · 로그아웃</button></div>
   <div class="hero card">
     ${lilyHTML()}
     <div class="today">
@@ -8983,7 +9010,7 @@ function home(){
     </div>
     <div class="card">
       <h3>📈 나의 진도</h3>
-      <div class="row" style="margin:12px 0 6px"><b>${lastDoneDay()} / 90일</b><div class="sp"></div><span class="small muted">${Math.round(Object.values(S.days).filter(d=>d.done).length/90*100)}%</span></div>
+      <div class="row" style="margin:12px 0 6px"><b>${Object.values(S.days).filter(d=>d.done).length} / 90일 완료</b><div class="sp"></div><span class="small muted">${Math.round(Object.values(S.days).filter(d=>d.done).length/90*100)}%</span></div>
       <div class="bar"><i style="width:${Object.values(S.days).filter(d=>d.done).length/90*100}%;background:linear-gradient(90deg,var(--mint),var(--mint-d))"></i></div>
       <p class="small muted" style="margin-top:10px">각 수업은 확인 테스트에서 <b>80% 이상</b> 맞아야 완료돼요. 완전히 이해해야 다음 날로 넘어갈 수 있어요.</p>
     </div>
@@ -8995,6 +9022,7 @@ function home(){
   lily(dailyLock||finished?"cheer":"talk",greet[0],greet[1],{speak:false});
   $("#startDay")&&($("#startDay").onclick=()=>openLesson(nd));
   $("#goParent").onclick=()=>parentGate();
+  $("#logout").onclick=()=>{toast("로그아웃했어요");loginScreen();};
   $("#showCert")&&($("#showCert").onclick=()=>{const o=modal(certHTML()+`<div style="text-align:center;margin-top:14px"><button class="btn ghost sm" onclick="window.print()">🖨 인쇄</button> <button class="btn sm" data-x>닫기</button></div>`);$("[data-x]",o).onclick=()=>o.remove();});
   app.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{const d=+c.dataset.day;
     if(isDone(d))openLesson(d,true);else if(d===nd&&!dailyLock&&DAY[d])openLesson(d);
@@ -9437,9 +9465,10 @@ function parent(){
     ${voices.length?"":`<p class="small muted">⚠️ 이 브라우저에 미국 영어 음성이 없어요. Chrome 또는 Safari를 권장해요.</p>`}
    </div>
    <div class="card"><h3>💾 백업 / 관리</h3>
-    <p class="small muted">진도는 이 브라우저에만 저장돼요. 브라우저 기록을 지우거나 다른 컴퓨터로 옮길 때는 백업 파일을 만들어 두세요.</p>
+    <p class="small muted">진도는 이 브라우저에 학습자별로 저장돼요. 지금 학습자: <b>${esc(S.name)}</b>. 브라우저 기록을 지우거나 다른 컴퓨터로 옮길 때는 백업 파일을 만들어 두세요.</p>
     <div class="row"><button class="btn ghost sm" id="bexp">⬇ 백업 파일 저장</button><label class="btn ghost sm">⬆ 백업 불러오기<input type="file" id="bimp" accept=".json" class="hidden"></label></div>
-    <div class="row" style="margin-top:14px"><button class="btn ghost sm" id="pinc">🔑 비밀번호 바꾸기</button><button class="btn coral sm" id="reset">전체 초기화</button></div>
+    <div class="row" style="margin-top:14px"><button class="btn ghost sm" id="pinc">🔑 비밀번호 바꾸기</button><button class="btn ghost sm" id="upw">👤 학습자 비밀번호 바꾸기</button></div>
+    <div class="row" style="margin-top:10px"><button class="btn coral sm" id="reset">이 학습자 진도 초기화</button><button class="btn coral sm" id="udel">이 학습자 삭제</button></div>
    </div>
   </div>`;
   $("#back").onclick=home;
@@ -9450,39 +9479,90 @@ function parent(){
     S.rewards.push({id:"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,5),points:p,text:t,given:false});rer();toast("보상을 추가했어요");};
   $("#radd").onclick=()=>add($("#rp").value,$("#rt").value);
   document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{const [p,t]=b.dataset.ex.split("|");$("#rp").value=p;$("#rt").value=t;$("#rt").focus();});
-  $("#sn").onchange=e=>{S.name=e.target.value.trim();save();toast("저장했어요");};
+  $("#sn").onchange=e=>{const v=e.target.value.trim();if(!v){toast("이름을 입력해 주세요");return;}S.name=v;save();const u=curUser();if(u){u.name=v;saveAcc();}toast("저장했어요");};
   $("#sr").oninput=e=>{S.settings.rate=+e.target.value;$("#srv").textContent=e.target.value;save();};
   $("#stest").onclick=()=>TTS.speak("Hi! I'm Lily. Let's learn English together!");
   $("#sv").onchange=e=>{S.settings.voice=e.target.value;save();TTS.speak("Hi! I'm Lily.");};
   $("#sd").onchange=e=>{S.settings.onePerDay=e.target.checked;save();};
   $("#sk").onchange=e=>{S.settings.showKo=e.target.checked;save();};
   $("#bexp").onclick=()=>{const b=new Blob([JSON.stringify(S,null,1)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`lily-english-backup-${todayStr()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
-  $("#bimp").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!d.v||!d.days)throw 0;if(confirm("백업 파일로 지금 진도를 덮어쓸까요?")){S=Object.assign(DEFAULT_STATE(),d,{settings:Object.assign(DEFAULT_STATE().settings,d.settings||{})});save();toast("불러왔어요");parent();}}catch(x){alert("올바른 백업 파일이 아니에요.");}};rd.readAsText(f);};
+  $("#bimp").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!d.v||!d.days)throw 0;if(confirm("백업 파일로 지금 진도를 덮어쓸까요?")){const keep={name:S.name,pin:S.pin,onboarded:true};S=Object.assign(DEFAULT_STATE(),d,{settings:Object.assign(DEFAULT_STATE().settings,d.settings||{})},keep);save();toast("불러왔어요");parent();}}catch(x){alert("올바른 백업 파일이 아니에요.");}};rd.readAsText(f);};
   $("#pinc").onclick=()=>pinSetup("🔑 비밀번호 바꾸기","새 비밀번호 4자리를 입력해 주세요. (취소하면 기존 비밀번호가 유지돼요)",pin=>{S.pin=pin;save();toast("비밀번호를 바꿨어요");});
-  $("#reset").onclick=()=>{if(confirm("모든 진도, 포인트, 보상을 지울까요? 되돌릴 수 없어요.")&&confirm("정말 초기화할까요? (백업을 먼저 저장하는 것을 권장해요)")){localStorage.removeItem(KEY);S=DEFAULT_STATE();home();onboarding();}};
+  $("#reset").onclick=()=>{if(confirm("모든 진도, 포인트, 보상을 지울까요? 되돌릴 수 없어요.")&&confirm("정말 초기화할까요? (백업을 먼저 저장하는 것을 권장해요)")){const keep={name:S.name,pin:S.pin,onboarded:true,settings:S.settings};S=Object.assign(DEFAULT_STATE(),keep);save();toast("진도를 초기화했어요");home();}};
+  $("#upw").onclick=()=>{const u=curUser();if(!u)return;pinSetup("🔑 학습자 비밀번호 바꾸기",`${esc(u.name)}의 새 로그인 비밀번호 4자리를 입력해 주세요.`,async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();toast("학습자 비밀번호를 바꿨어요");});};
+  $("#udel").onclick=()=>{const u=curUser();if(!u)return;
+    if(confirm(`학습자 "${u.name}"와 모든 진도·보상을 삭제할까요? 되돌릴 수 없어요.`)&&confirm("정말 삭제할까요?")){localStorage.removeItem(stateKey(u.id));ACC.users=ACC.users.filter(x=>x.id!==u.id);if(ACC.last===u.id)ACC.last=null;saveAcc();toast("삭제했어요");loginScreen();}};
 }
 
 /* ========== 시작 ========== */
-function onboarding(){
-  const o=modal(`<div style="text-align:center"><img src="${POSES.talk}" style="width:160px;height:160px;border-radius:28px;object-fit:cover"></div>
-    <h2 style="text-align:center;margin-top:12px">Hi! I'm Lily! 👋</h2>
-    <p class="muted" style="text-align:center">안녕! 나는 릴리야. 90일 동안 같이 영어 공부하자!<br>네 이름을 알려 줄래? (영어로 써도 좋아)</p>
-    <input class="txt" id="obn" placeholder="이름 (예: Minji)" style="text-align:center;font-size:20px">
-    <div style="text-align:center;margin-top:16px"><button class="btn big coral" id="obgo">다음 ▶</button></div>`);
-  const go=()=>{S.name=$("#obn",o).value.trim();save();o.remove();
-    pinSetup("👩 엄마 비밀번호 정하기 (엄마가 입력해 주세요)","보상과 설정은 엄마만 바꿀 수 있어요. 엄마가 숫자 4자리 비밀번호를 정해 주세요. (아이에게는 알려 주지 마세요!)",pin=>{
-      S.pin=pin;S.onboarded=true;save();
-      const m=modal(`<h2>🎁 거의 다 됐어요!</h2><p>· 보상은 <b>👩 엄마 메뉴</b>에서 엄마가 정해요. (수업 1개 = ${BASE_PTS}점, 첫 도전 만점 +${BONUS_PTS}점)</p>
-        <p>· 🎤 음성 대화는 <b>Chrome</b>에서 가장 잘 돼요. 마이크 권한을 물으면 <b>허용</b>을 눌러 주세요. 파일로 열면 실행할 때마다 다시 물어볼 수 있어요.</p>
-        <p>· 마이크가 안 돼도 모든 답은 타이핑으로 할 수 있어요.</p>
-        <div class="row"><button class="btn ghost" id="obr">보상 먼저 정하기</button><div class="sp"></div><button class="btn coral" id="obs">시작하기 ▶</button></div>`);
-      $("#obr",m).onclick=()=>{m.remove();parent();};
-      $("#obs",m).onclick=()=>{m.remove();home();setTimeout(()=>lily("talk",`Nice to meet you${S.name?", "+S.name:""}!`,`만나서 반가워${S.name?", "+S.name:""}!`),200);};
-    },{cancelable:false});};
+/* ---------- 로그인 ---------- */
+function loginScreen(){
+  TTS.stop();STT.stop();L=null;renderTok++;KEY=null;S=DEFAULT_STATE();
+  document.querySelectorAll(".ov").forEach(o=>o.remove());
+  const users=ACC.users;
+  $("#app").innerHTML=`<div class="card login">
+    <img class="lava" src="${POSES.talk}" alt="Lily">
+    <h1 style="margin-top:14px">Lily <b style="color:var(--coral)">English</b> 90</h1>
+    <p class="muted">${users.length?"누가 공부할 거야? 내 이름을 눌러서 로그인해!":"안녕! 나는 릴리야. 먼저 학습자 등록부터 하자!"}</p>
+    <div class="ulist">${users.map(u=>{const st=peekState(u.id);const done=Object.values(st.days||{}).filter(d=>d.done).length;
+      return `<button class="ucard" data-u="${u.id}"><div class="uav">${esc((u.name||"?").slice(0,1).toUpperCase())}</div><div class="un">${esc(u.name)}</div>
+        <div class="small muted">✅ ${done}/90일 · ⭐ ${st.points||0}점</div>${ACC.last===u.id?'<span class="tag" style="margin-top:4px">최근</span>':""}</button>`;}).join("")}</div>
+    <button class="btn coral big" id="signup">➕ 새 학습자 등록</button>
+    <p class="small muted" style="margin-top:14px">한 기기에서 여러 명이 각자 로그인해서 쓸 수 있어요. 진도·포인트·보상은 학습자마다 따로 저장돼요.<br>(이 기기의 브라우저에 저장돼요. 다른 기기로 옮길 땐 엄마 메뉴의 백업을 써 주세요.)</p>
+  </div>`;
+  $("#signup").onclick=signup;
+  document.querySelectorAll(".ucard").forEach(b=>b.onclick=()=>login(ACC.users.find(u=>u.id===b.dataset.u)));
+}
+function enterUser(u){
+  KEY=stateKey(u.id);S=load();if(!S.name)S.name=u.name;ACC.last=u.id;saveAcc();save();
+  home();
+  if(!S.onboarded)momSetup();
+  else setTimeout(()=>lily("talk",`Welcome back, ${S.name}!`,`다시 왔구나, ${S.name}! 오늘도 같이 해 보자!`),150);
+}
+function login(u){
+  if(!u)return;
+  if(!u.pw){pinSetup(`🔑 ${esc(u.name)}의 비밀번호 만들기`,"로그인할 때 쓸 숫자 4자리 비밀번호를 정해 줘. (잊지 않게 기억해 둬!)",async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();enterUser(u);});return;}
+  const o=modal(`<div style="text-align:center"><div class="uav big">${esc(u.name.slice(0,1).toUpperCase())}</div><h2 style="margin-top:8px">${esc(u.name)}</h2></div>
+    <p class="muted" style="text-align:center">내 비밀번호 4자리를 입력해 줘.</p>${PIN_HTML}
+    <div class="row"><button class="btn ghost sm" data-forgot>비밀번호를 잊었어요</button><div class="sp"></div><button class="btn ghost sm" data-x>취소</button></div>`);
+  $("[data-x]",o).onclick=()=>o.remove();
+  pinInput(o,async(pw,ins)=>{if(await hashPw(u.id,pw)===u.pw){o.remove();enterUser(u);}else{$("p",o).textContent="비밀번호가 틀렸어. 다시 입력해 줘.";ins.forEach(x=>x.value="");ins[0].focus();}});
+  $("[data-forgot]",o).onclick=()=>{o.remove();
+    const st=peekState(u.id);const reset=()=>pinSetup(`🔑 ${esc(u.name)}의 새 비밀번호`,"새 로그인 비밀번호 4자리를 정해 주세요.",async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();toast("비밀번호를 새로 정했어요");enterUser(u);});
+    if(st.pin){const m=modal(`<h2>👩 엄마 확인</h2><p class="muted">${esc(u.name)}의 비밀번호를 다시 정하려면 엄마 비밀번호 4자리를 입력해 주세요.</p>${PIN_HTML}<div class="row"><div class="sp"></div><button class="btn ghost sm" data-x>취소</button></div>`);
+      $("[data-x]",m).onclick=()=>m.remove();
+      pinInput(m,(pin,ins)=>{if(pin===st.pin){m.remove();reset();}else{$("p",m).textContent="엄마 비밀번호가 틀렸어요.";ins.forEach(x=>x.value="");ins[0].focus();}});}
+    else{const a=12+Math.floor(Math.random()*18),b=6+Math.floor(Math.random()*7);const v=prompt(`어른 확인 문제예요: ${a} × ${b} = ?`);if(v!==null&&parseInt(v,10)===a*b)reset();else if(v!==null)alert("답이 틀렸어요.");}};
+}
+function signup(){
+  const o=modal(`<div style="text-align:center"><img src="${POSES.talk}" style="width:130px;height:130px;border-radius:26px;object-fit:cover"></div>
+    <h2 style="text-align:center;margin-top:10px">Hi! I'm Lily! 👋</h2>
+    <p class="muted" style="text-align:center">안녕! 90일 동안 같이 영어 공부하자!<br>네 이름을 알려 줄래? (영어로 써도 좋아)</p>
+    <input class="txt" id="obn" placeholder="이름 (예: Minji)" maxlength="20" style="text-align:center;font-size:20px">
+    <div class="row" style="margin-top:16px"><button class="btn ghost" data-x>취소</button><div class="sp"></div><button class="btn big coral" id="obgo">다음 ▶</button></div>`);
+  $("[data-x]",o).onclick=()=>o.remove();
+  const go=()=>{const name=$("#obn",o).value.trim();
+    if(!name){toast("이름을 입력해 줘");return;}
+    if(ACC.users.some(u=>u.name.toLowerCase()===name.toLowerCase())){toast("이미 있는 이름이야. 다른 이름을 써 줘");return;}
+    o.remove();
+    pinSetup(`🔑 ${esc(name)}의 로그인 비밀번호`,"다음에 로그인할 때 쓸 숫자 4자리 비밀번호를 정해 줘. (잊지 않게 기억해 둬!)",async pw=>{
+      const id=newId();const u={id,name,pw:null,created:todayStr()};u.pw=await hashPw(id,pw);ACC.users.push(u);saveAcc();
+      KEY=stateKey(id);S=DEFAULT_STATE();S.name=name;save();enterUser(u);});};
   $("#obgo",o).onclick=go;$("#obn",o).onkeydown=e=>{if(e.key==="Enter")go();};setTimeout(()=>$("#obn",o).focus(),50);
 }
-home();
-if(!S.onboarded)onboarding();
+function momSetup(){
+  pinSetup("👩 엄마 비밀번호 정하기 (엄마가 입력해 주세요)",`<b>${esc(S.name)}</b>의 보상과 설정은 엄마만 바꿀 수 있어요. 엄마가 숫자 4자리 비밀번호를 정해 주세요. (아이에게는 알려 주지 마세요!)`,pin=>{
+    S.pin=pin;S.onboarded=true;save();
+    const m=modal(`<h2>🎁 거의 다 됐어요!</h2><p>· 보상은 <b>👩 엄마 메뉴</b>에서 엄마가 정해요. (수업 1개 = ${BASE_PTS}점, 첫 도전 만점 +${BONUS_PTS}점)</p>
+      <p>· 🎤 음성 대화는 <b>Chrome</b>에서 가장 잘 돼요. 마이크 권한을 물으면 <b>허용</b>을 눌러 주세요.</p>
+      <p>· 마이크가 안 돼도 모든 답은 타이핑으로 할 수 있어요.</p>
+      <p>· 다른 학습자로 바꾸려면 오른쪽 위 <b>👤 로그아웃</b>을 눌러요.</p>
+      <div class="row"><button class="btn ghost" id="obr">보상 먼저 정하기</button><div class="sp"></div><button class="btn coral" id="obs">시작하기 ▶</button></div>`);
+    $("#obr",m).onclick=()=>{m.remove();parent();};
+    $("#obs",m).onclick=()=>{m.remove();home();setTimeout(()=>lily("talk",`Nice to meet you, ${S.name}!`,`만나서 반가워, ${S.name}!`),200);};
+  },{cancelable:false});
+}
+loginScreen();
 </script>
 </body>
 </html>
