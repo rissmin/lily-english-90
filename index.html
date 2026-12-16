@@ -9947,18 +9947,26 @@ const TTS={voices:[],
   NOVELTY:/^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Ralph|Junior|Grandma|Grandpa|Eddy|Reed|Rocko)\b/i,
   load(){this.voices=(window.speechSynthesis?speechSynthesis.getVoices():[]).filter(v=>/^en[-_]US/i.test(v.lang)&&!this.NOVELTY.test(v.name));},
   isKid(v){return !!v&&this.KID.some(k=>v.name.indexOf(k)>=0);},
+  /* 목소리 3종: 서로 다른 기본 음성(기기에 있는 것 중 순서대로) + 서로 다른 높이·빠르기 */
+  PRESETS:[
+    {name:"상큼 Lily",desc:"밝고 또랑또랑한 기본 목소리",pitch:1.7,kidPitch:1.25,rateMul:1.0},
+    {name:"똑똑 Lily",desc:"차분하고 또박또박한 언니 같은 목소리",pitch:1.45,kidPitch:1.1,rateMul:0.95},
+    {name:"꼬마 Lily",desc:"더 어리고 귀여운 목소리",pitch:1.95,kidPitch:1.45,rateMul:1.05}],
+  candidates(){if(!this.voices.length)this.load();const out=[];const add=v=>{if(v&&!out.includes(v))out.push(v);};
+    this.KID.forEach(p=>add(this.voices.find(v=>v.name.indexOf(p)>=0)));
+    this.FEMALE.forEach(p=>add(this.voices.find(v=>v.name.indexOf(p)===0)));
+    this.voices.forEach(add);return out;},
+  preset(){return this.PRESETS[S.settings.preset||0]||this.PRESETS[0];},
   voice(){if(!this.voices.length)this.load();
     if(S.settings.voice){const v=this.voices.find(v=>v.name===S.settings.voice);if(v)return v;}
-    for(const p of this.KID){const v=this.voices.find(v=>v.name.indexOf(p)>=0);if(v)return v;}
-    for(const p of this.FEMALE){const v=this.voices.find(v=>v.name.indexOf(p)===0);if(v)return v;}
-    return this.voices[0]||null;},
-  pitch(){const p=S.settings.pitch;if(p)return p;return this.isKid(this.voice())?1.1:1.45;},
+    const c=this.candidates();if(!c.length)return null;return c[(S.settings.preset||0)%c.length];},
+  pitch(){const p=S.settings.pitch;if(p)return p;const pr=this.preset();return this.isKid(this.voice())?pr.kidPitch:pr.pitch;},
   speak(text,{rate,pitch}={}){return new Promise(res=>{
     text=String(text||"").replace(/\([^)]*\)/g," ").replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,"").replace(/\s+/g," ").trim();
     if(!window.speechSynthesis||!text){res();return;}
     speechSynthesis.cancel();
     const u=new SpeechSynthesisUtterance(text);u.lang="en-US";const v=this.voice();if(v)u.voice=v;
-    u.rate=rate||S.settings.rate;u.pitch=pitch||this.pitch();
+    u.rate=Math.min(2,(rate||S.settings.rate)*this.preset().rateMul);u.pitch=pitch||this.pitch();
     let done=false;const fin=()=>{if(!done){done=true;res();}};
     u.onend=fin;u.onerror=fin;setTimeout(fin,Math.max(4000,text.length*160/(u.rate)));
     speechSynthesis.speak(u);});},
@@ -10506,10 +10514,13 @@ function parent(){
   <div class="grid2" style="margin-top:16px">
    <div class="card"><h3>⚙️ 설정</h3>
     <label class="set">아이 이름 <input class="txt" id="sn" value="${esc(S.name)}" style="flex:1" placeholder="예: Minji"></label>
-    <label class="set">목소리 높이 <input type="range" id="sp" min="1" max="1.8" step="0.05" value="${TTS.pitch()}" style="flex:1"><b id="spv">${S.settings.pitch?S.settings.pitch:"자동"}</b> <button class="btn ghost sm" id="spauto">자동</button></label>
+    <div class="set" style="display:block"><div style="margin-bottom:6px">Lily 목소리 종류</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap" id="vpre">${TTS.PRESETS.map((p,i)=>`<button class="btn ${((S.settings.preset||0)===i&&!S.settings.voice)?"":"ghost"} sm" data-p="${i}" title="${esc(p.desc)}">🔊 ${esc(p.name)}</button>`).join("")}</div>
+      <div class="small muted" style="margin-top:4px">누르면 바로 들어 볼 수 있어요. 기기마다 들어 있는 음성이 달라서 목소리가 조금씩 달라요.</div></div>
+    <label class="set">목소리 높이 <input type="range" id="sp" min="1" max="2" step="0.05" value="${TTS.pitch()}" style="flex:1"><b id="spv">${S.settings.pitch?S.settings.pitch:"자동"}</b> <button class="btn ghost sm" id="spauto">자동</button></label>
     <p class="small muted" style="margin:-4px 0 8px">높을수록 어린아이 목소리처럼 들려요. 자동: 아이 음성이 있으면 그대로, 없으면 여성 음성을 높여서 12살 Lily처럼 들리게 해요.</p>
     <label class="set">말하기 속도 <input type="range" id="sr" min="0.6" max="1.1" step="0.05" value="${S.settings.rate}" style="flex:1"><b id="srv">${S.settings.rate}</b> <button class="icon-btn" id="stest">🔊</button></label>
-    <label class="set">Lily 목소리 <select class="txt" id="sv" style="flex:1"><option value="">자동 (아이 목소리 우선)</option>${voices.map(v=>`<option ${S.settings.voice===v.name?"selected":""}>${esc(v.name)}</option>`).join("")}</select></label>
+    <label class="set">Lily 목소리 <select class="txt" id="sv" style="flex:1"><option value="">목소리 종류에 맞춰 자동</option>${voices.map(v=>`<option ${S.settings.voice===v.name?"selected":""}>${esc(v.name)}</option>`).join("")}</select></label>
     <label class="set"><input type="checkbox" id="sd" ${S.settings.onePerDay?"checked":""}> 하루에 한 과만 열기 (권장)</label>
     <label class="set"><input type="checkbox" id="sk" ${S.settings.showKo?"checked":""}> 회화 한국어 뜻 항상 표시 <span class="small muted">(끄면 1~2주차만 자동 표시, 이후엔 직접 켜기)</span></label>
     ${voices.length?"":`<p class="small muted">⚠️ 이 브라우저에 미국 영어 음성이 없어요. Chrome 또는 Safari를 권장해요.</p>`}
@@ -10530,12 +10541,15 @@ function parent(){
   $("#radd").onclick=()=>add($("#rp").value,$("#rt").value);
   document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{const [p,t]=b.dataset.ex.split("|");$("#rp").value=p;$("#rt").value=t;$("#rt").focus();});
   $("#sn").onchange=e=>{const v=e.target.value.trim();if(!v){toast("이름을 입력해 주세요");return;}S.name=v;save();const u=curUser();if(u){u.name=v;touchUser(u);saveAcc();}toast("저장했어요");};
+  document.querySelectorAll("#vpre [data-p]").forEach(b=>b.onclick=()=>{S.settings.preset=+b.dataset.p;S.settings.voice="";S.settings.pitch=null;save();
+    document.querySelectorAll("#vpre [data-p]").forEach(x=>x.classList.toggle("ghost",x!==b));$("#sv").value="";$("#sp").value=TTS.pitch();$("#spv").textContent="자동";
+    TTS.speak("Hi! I'm Lily. Let's practice English together!");});
   $("#sp").oninput=e=>{S.settings.pitch=+e.target.value;$("#spv").textContent=e.target.value;save();};
   $("#sp").onchange=()=>TTS.speak("Hi! I'm Lily. Let's practice English together!");
   $("#spauto").onclick=()=>{S.settings.pitch=null;save();$("#sp").value=TTS.pitch();$("#spv").textContent="자동";TTS.speak("Hi! I'm Lily. Let's practice English together!");};
   $("#sr").oninput=e=>{S.settings.rate=+e.target.value;$("#srv").textContent=e.target.value;save();};
   $("#stest").onclick=()=>TTS.speak("Hi! I'm Lily. Let's learn English together!");
-  $("#sv").onchange=e=>{S.settings.voice=e.target.value;save();TTS.speak("Hi! I'm Lily.");};
+  $("#sv").onchange=e=>{S.settings.voice=e.target.value;save();document.querySelectorAll("#vpre [data-p]").forEach((x,i)=>x.classList.toggle("ghost",!!S.settings.voice||i!==(S.settings.preset||0)));TTS.speak("Hi! I'm Lily.");};
   $("#sd").onchange=e=>{S.settings.onePerDay=e.target.checked;save();};
   $("#sk").onchange=e=>{S.settings.showKo=e.target.checked;save();};
   $("#bexp").onclick=()=>{const b=new Blob([JSON.stringify(S,null,1)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`lily-english-backup-${todayStr()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);};
