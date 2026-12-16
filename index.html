@@ -9941,18 +9941,24 @@ function bestAlt(alts,fn){for(const a of alts)if(fn(a))return a;return null;}
 
 /* ========== 음성 (TTS / STT) ========== */
 const TTS={voices:[],
-  load(){this.voices=(window.speechSynthesis?speechSynthesis.getVoices():[]).filter(v=>/^en[-_]US/i.test(v.lang));},
+  /* Lily(12살 여자아이) 목소리: 진짜 아이 음성이 있으면 그것을, 없으면 밝은 여성 음성 + 높은 피치로 아이 느낌을 낸다 */
+  KID:["Microsoft Ana","Ana Online","Ana (Natural)"],
+  FEMALE:["Google US English","Samantha","Ava","Allison","Zoe","Nicky","Susan","Microsoft Aria","Microsoft Jenny","Microsoft Michelle","Microsoft Zira","Shelley","Sandy","Flo","Kathy"],
+  NOVELTY:/^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Ralph|Junior|Grandma|Grandpa|Eddy|Reed|Rocko)\b/i,
+  load(){this.voices=(window.speechSynthesis?speechSynthesis.getVoices():[]).filter(v=>/^en[-_]US/i.test(v.lang)&&!this.NOVELTY.test(v.name));},
+  isKid(v){return !!v&&this.KID.some(k=>v.name.indexOf(k)>=0);},
   voice(){if(!this.voices.length)this.load();
     if(S.settings.voice){const v=this.voices.find(v=>v.name===S.settings.voice);if(v)return v;}
-    const pref=["Samantha","Ava","Allison","Susan","Zoe","Nicky","Google US English","Microsoft Aria","Microsoft Jenny","Microsoft Zira"];
-    for(const p of pref){const v=this.voices.find(v=>v.name.indexOf(p)===0);if(v)return v;}
+    for(const p of this.KID){const v=this.voices.find(v=>v.name.indexOf(p)>=0);if(v)return v;}
+    for(const p of this.FEMALE){const v=this.voices.find(v=>v.name.indexOf(p)===0);if(v)return v;}
     return this.voices[0]||null;},
+  pitch(){const p=S.settings.pitch;if(p)return p;return this.isKid(this.voice())?1.1:1.45;},
   speak(text,{rate,pitch}={}){return new Promise(res=>{
     text=String(text||"").replace(/\([^)]*\)/g," ").replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,"").replace(/\s+/g," ").trim();
     if(!window.speechSynthesis||!text){res();return;}
     speechSynthesis.cancel();
     const u=new SpeechSynthesisUtterance(text);u.lang="en-US";const v=this.voice();if(v)u.voice=v;
-    u.rate=rate||S.settings.rate;u.pitch=pitch||1.1;
+    u.rate=rate||S.settings.rate;u.pitch=pitch||this.pitch();
     let done=false;const fin=()=>{if(!done){done=true;res();}};
     u.onend=fin;u.onerror=fin;setTimeout(fin,Math.max(4000,text.length*160/(u.rate)));
     speechSynthesis.speak(u);});},
@@ -10500,10 +10506,12 @@ function parent(){
   <div class="grid2" style="margin-top:16px">
    <div class="card"><h3>⚙️ 설정</h3>
     <label class="set">아이 이름 <input class="txt" id="sn" value="${esc(S.name)}" style="flex:1" placeholder="예: Minji"></label>
+    <label class="set">목소리 높이 <input type="range" id="sp" min="1" max="1.8" step="0.05" value="${TTS.pitch()}" style="flex:1"><b id="spv">${S.settings.pitch?S.settings.pitch:"자동"}</b> <button class="btn ghost sm" id="spauto">자동</button></label>
+    <p class="small muted" style="margin:-4px 0 8px">높을수록 어린아이 목소리처럼 들려요. 자동: 아이 음성이 있으면 그대로, 없으면 여성 음성을 높여서 12살 Lily처럼 들리게 해요.</p>
     <label class="set">말하기 속도 <input type="range" id="sr" min="0.6" max="1.1" step="0.05" value="${S.settings.rate}" style="flex:1"><b id="srv">${S.settings.rate}</b> <button class="icon-btn" id="stest">🔊</button></label>
-    <label class="set">Lily 목소리 <select class="txt" id="sv" style="flex:1"><option value="">자동 (여성 미국 영어 우선)</option>${voices.map(v=>`<option ${S.settings.voice===v.name?"selected":""}>${esc(v.name)}</option>`).join("")}</select></label>
+    <label class="set">Lily 목소리 <select class="txt" id="sv" style="flex:1"><option value="">자동 (아이 목소리 우선)</option>${voices.map(v=>`<option ${S.settings.voice===v.name?"selected":""}>${esc(v.name)}</option>`).join("")}</select></label>
     <label class="set"><input type="checkbox" id="sd" ${S.settings.onePerDay?"checked":""}> 하루에 한 과만 열기 (권장)</label>
-    <label class="set"><input type="checkbox" id="sk" ${S.settings.showKo?"checked":""}> 회화 한국어 뜻 항상 표시 <span class="small muted">(끄면 1~4주차만 자동 표시, 이후엔 직접 켜기)</span></label>
+    <label class="set"><input type="checkbox" id="sk" ${S.settings.showKo?"checked":""}> 회화 한국어 뜻 항상 표시 <span class="small muted">(끄면 1~2주차만 자동 표시, 이후엔 직접 켜기)</span></label>
     ${voices.length?"":`<p class="small muted">⚠️ 이 브라우저에 미국 영어 음성이 없어요. Chrome 또는 Safari를 권장해요.</p>`}
    </div>
    <div class="card"><h3>💾 백업 / 관리</h3>
@@ -10522,6 +10530,9 @@ function parent(){
   $("#radd").onclick=()=>add($("#rp").value,$("#rt").value);
   document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{const [p,t]=b.dataset.ex.split("|");$("#rp").value=p;$("#rt").value=t;$("#rt").focus();});
   $("#sn").onchange=e=>{const v=e.target.value.trim();if(!v){toast("이름을 입력해 주세요");return;}S.name=v;save();const u=curUser();if(u){u.name=v;touchUser(u);saveAcc();}toast("저장했어요");};
+  $("#sp").oninput=e=>{S.settings.pitch=+e.target.value;$("#spv").textContent=e.target.value;save();};
+  $("#sp").onchange=()=>TTS.speak("Hi! I'm Lily. Let's practice English together!");
+  $("#spauto").onclick=()=>{S.settings.pitch=null;save();$("#sp").value=TTS.pitch();$("#spv").textContent="자동";TTS.speak("Hi! I'm Lily. Let's practice English together!");};
   $("#sr").oninput=e=>{S.settings.rate=+e.target.value;$("#srv").textContent=e.target.value;save();};
   $("#stest").onclick=()=>TTS.speak("Hi! I'm Lily. Let's learn English together!");
   $("#sv").onchange=e=>{S.settings.voice=e.target.value;save();TTS.speak("Hi! I'm Lily.");};
