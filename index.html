@@ -8852,21 +8852,106 @@ const DEFAULT_STATE = ()=>({v:1,name:"",points:0,days:{},rewards:[],pin:null,
   settings:{rate:0.9,showKo:false,onePerDay:true,voice:""}});
 let S = DEFAULT_STATE();
 function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.v)return Object.assign(DEFAULT_STATE(),s,{settings:Object.assign(DEFAULT_STATE().settings,s.settings||{})});}catch(e){}return DEFAULT_STATE();}
-function save(){if(KEY)localStorage.setItem(KEY,JSON.stringify(S));}
+function save(){if(!KEY)return;S.updatedAt=Date.now();localStorage.setItem(KEY,JSON.stringify(S));Cloud.queue();}
 function loadAcc(){try{const a=JSON.parse(localStorage.getItem(ACC_KEY));if(a&&Array.isArray(a.users))return a;}catch(e){}return {v:1,users:[],last:null};}
 let ACC=loadAcc();
-function saveAcc(){localStorage.setItem(ACC_KEY,JSON.stringify(ACC));}
+function saveAcc(){localStorage.setItem(ACC_KEY,JSON.stringify(ACC));Cloud.queue();}
+function touchUser(u){u.updatedAt=Date.now();}
 function newId(){return "u"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
 (function migrate(){ /* 예전 단일 진도 → 첫 번째 학습자로 옮기기 (비밀번호는 첫 로그인 때 새로 정함) */
   const old=localStorage.getItem(OLD_KEY);if(!old)return;
   try{const st=JSON.parse(old);if(st&&st.v){const id=newId();ACC.users.push({id,name:st.name||"학습자",pw:null,created:todayStr()});
-    localStorage.setItem(stateKey(id),old);saveAcc();}}catch(e){}
+    localStorage.setItem(stateKey(id),old);localStorage.setItem(ACC_KEY,JSON.stringify(ACC));}}catch(e){}
   localStorage.removeItem(OLD_KEY);})();
 function peekState(id){try{return JSON.parse(localStorage.getItem(stateKey(id)))||{};}catch(e){return {};}}
 async function hashPw(id,pw){const txt="lily90:"+id+":"+pw;
   try{if(window.crypto&&crypto.subtle){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(txt));return "h:"+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}}catch(e){}
   let h=5381;for(const c of txt)h=((h<<5)+h+c.charCodeAt(0))|0;return "s:"+h;}
 function curUser(){return ACC.users.find(u=>KEY===stateKey(u.id));}
+
+/* ========== 클라우드 동기화 (Firebase, 선택) ==========
+  보호자 구글 계정으로 한 번 연결하면 families/{uid} 아래에 학습자 목록과 학습자별 진도를 저장한다.
+  병합 규칙: 학습자 목록은 id 합집합(삭제 표시 우선), 학습자 진도는 updatedAt 이 더 최근인 쪽이 이김. */
+/* Firebase 웹 설정값: 공개 식별자이며 비밀이 아니다. 접근 제한은 Firestore 보안 규칙(families/{uid} 본인만)으로 한다. */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBsQxu_lcQ6Ib5lWyqo1Fzbz4_XAm3Dl4I",
+  authDomain: "lily-english-90.firebaseapp.com",
+  projectId: "lily-english-90",
+  storageBucket: "lily-english-90.firebasestorage.app",
+  messagingSenderId: "638442612173",
+  appId: "1:638442612173:web:0f0c5eea63a9f8a8e31084"
+};
+const FB_VER="10.12.2", CLOUD_FLAG="lily_english_90_cloud";
+let FB=null;
+async function fbLoad(){
+  if(FB)return FB;
+  const base=`https://www.gstatic.com/firebasejs/${FB_VER}/`;
+  const [app,au,fs]=await Promise.all([import(base+"firebase-app.js"),import(base+"firebase-auth.js"),import(base+"firebase-firestore.js")]);
+  const a=app.initializeApp(FIREBASE_CONFIG);
+  FB={au,fs,auth:au.getAuth(a),db:fs.getFirestore(a),user:null};return FB;
+}
+const Cloud={on:false,status:"off",timer:null,busy:null,
+  available(){return !!FIREBASE_CONFIG&&/^https?:/.test(location.protocol);},
+  setStatus(st){this.status=st;const el=$("#cloudSt");if(el)el.textContent=this.label();},
+  label(){return {off:"",pending:"☁️ 저장 대기",sync:"☁️ 동기화 중…",ok:"☁️ 저장됨",error:"☁️ 오프라인 (이 기기에 저장 중)"}[this.status]||"";},
+  async init(){
+    if(!this.available()||localStorage.getItem(CLOUD_FLAG)!=="1")return;
+    try{await fbLoad();
+      await new Promise(r=>{const un=FB.au.onAuthStateChanged(FB.auth,u=>{FB.user=u;un();r();});});
+      if(FB.user){this.on=true;await this.pull();}else localStorage.removeItem(CLOUD_FLAG);
+    }catch(e){console.warn(e);this.setStatus("error");}
+  },
+  async connect(){
+    await fbLoad();
+    const r=await FB.au.signInWithPopup(FB.auth,new FB.au.GoogleAuthProvider());
+    FB.user=r.user;localStorage.setItem(CLOUD_FLAG,"1");this.on=true;await this.pull();
+  },
+  async disconnect(){if(FB)await FB.au.signOut(FB.auth);localStorage.removeItem(CLOUD_FLAG);this.on=false;this.setStatus("off");},
+  email(){return FB&&FB.user?FB.user.email:"";},
+  famRef(){return FB.fs.doc(FB.db,"families",FB.user.uid);},
+  lRef(id){return FB.fs.doc(FB.db,"families",FB.user.uid,"learners",id);},
+  accPayload(){return {acc:JSON.stringify({users:ACC.users,deleted:ACC.deleted||[]}),updatedAt:Date.now()};},
+  async pull(){
+    if(!this.on)return;
+    if(this.busy)return this.busy;
+    this.busy=(async()=>{
+      try{this.setStatus("sync");
+        const fam=await FB.fs.getDoc(this.famRef());
+        const cAcc=fam.exists()?JSON.parse(fam.data().acc||"{}"):{};
+        const del=new Set([...(ACC.deleted||[]),...(cAcc.deleted||[])]);
+        const byId={};
+        [...(cAcc.users||[]),...ACC.users].forEach(u=>{if(del.has(u.id))return;const e=byId[u.id];if(!e||(u.updatedAt||0)>(e.updatedAt||0))byId[u.id]=u;});
+        const order=ACC.users.map(u=>u.id);
+        ACC.users=Object.values(byId).sort((a,b)=>{const ia=order.indexOf(a.id),ib=order.indexOf(b.id);return (ia<0?1e9:ia)-(ib<0?1e9:ib)||String(a.created).localeCompare(String(b.created));});
+        ACC.deleted=[...del];localStorage.setItem(ACC_KEY,JSON.stringify(ACC));
+        del.forEach(id=>localStorage.removeItem(stateKey(id)));
+        const snap=await FB.fs.getDocs(FB.fs.collection(FB.db,"families",FB.user.uid,"learners"));
+        const cloud={};snap.forEach(d=>cloud[d.id]=d.data());
+        for(const u of ACC.users){
+          const local=peekState(u.id);const c=cloud[u.id];let cst=null;try{cst=c?JSON.parse(c.state):null;}catch(e){}
+          if(cst&&(cst.updatedAt||0)>(local.updatedAt||0)){localStorage.setItem(stateKey(u.id),c.state);if(KEY===stateKey(u.id))S=load();}
+          else if(local.v&&(!cst||(local.updatedAt||0)>(cst.updatedAt||0)))await FB.fs.setDoc(this.lRef(u.id),{state:JSON.stringify(local),updatedAt:local.updatedAt||Date.now()});
+        }
+        for(const id of del)if(cloud[id])await FB.fs.deleteDoc(this.lRef(id));
+        await FB.fs.setDoc(this.famRef(),this.accPayload());
+        this.setStatus("ok");
+      }catch(e){console.warn(e);this.setStatus("error");}
+      finally{this.busy=null;}
+    })();
+    return this.busy;
+  },
+  queue(){if(!this.on)return;clearTimeout(this.timer);this.setStatus("pending");this.timer=setTimeout(()=>this.flush(),1200);},
+  async flush(){
+    if(!this.on)return;
+    try{this.setStatus("sync");
+      const u=curUser();if(u&&KEY)await FB.fs.setDoc(this.lRef(u.id),{state:JSON.stringify(S),updatedAt:S.updatedAt||Date.now()});
+      for(const id of (ACC.deleted||[]))await FB.fs.deleteDoc(this.lRef(id)).catch(()=>{});
+      await FB.fs.setDoc(this.famRef(),this.accPayload());
+      this.setStatus("ok");
+    }catch(e){console.warn(e);this.setStatus("error");}
+  }
+};
+window.addEventListener("online",()=>{if(Cloud.on)Cloud.flush();});
 function dayRec(n){return S.days[n]||(S.days[n]={sections:{},done:false});}
 function isDone(n){return !!(S.days[n]&&S.days[n].done);}
 function lastDoneDay(){let m=0;for(const k in S.days)if(S.days[k].done)m=Math.max(m,+k);return m;}
@@ -8986,7 +9071,7 @@ function home(){
   app.innerHTML=`
   <div class="top"><div class="logo">Lily <b>English</b> 90</div><div class="sp"></div>
     <span class="pill">⭐ ${S.points}점</span><span class="pill">🔥 ${S.streak.count}일</span>
-    <button class="pill" id="goParent">👩 엄마 메뉴</button><button class="pill" id="logout" title="다른 학습자로 바꾸기">👤 ${esc(S.name||"학습자")} · 로그아웃</button></div>
+    <span class="small muted" id="cloudSt">${Cloud.on?Cloud.label():""}</span><button class="pill" id="goParent">👩 엄마 메뉴</button><button class="pill" id="logout" title="다른 학습자로 바꾸기">👤 ${esc(S.name||"학습자")} · 로그아웃</button></div>
   <div class="hero card">
     ${lilyHTML()}
     <div class="today">
@@ -9479,7 +9564,7 @@ function parent(){
     S.rewards.push({id:"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,5),points:p,text:t,given:false});rer();toast("보상을 추가했어요");};
   $("#radd").onclick=()=>add($("#rp").value,$("#rt").value);
   document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{const [p,t]=b.dataset.ex.split("|");$("#rp").value=p;$("#rt").value=t;$("#rt").focus();});
-  $("#sn").onchange=e=>{const v=e.target.value.trim();if(!v){toast("이름을 입력해 주세요");return;}S.name=v;save();const u=curUser();if(u){u.name=v;saveAcc();}toast("저장했어요");};
+  $("#sn").onchange=e=>{const v=e.target.value.trim();if(!v){toast("이름을 입력해 주세요");return;}S.name=v;save();const u=curUser();if(u){u.name=v;touchUser(u);saveAcc();}toast("저장했어요");};
   $("#sr").oninput=e=>{S.settings.rate=+e.target.value;$("#srv").textContent=e.target.value;save();};
   $("#stest").onclick=()=>TTS.speak("Hi! I'm Lily. Let's learn English together!");
   $("#sv").onchange=e=>{S.settings.voice=e.target.value;save();TTS.speak("Hi! I'm Lily.");};
@@ -9489,9 +9574,9 @@ function parent(){
   $("#bimp").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!d.v||!d.days)throw 0;if(confirm("백업 파일로 지금 진도를 덮어쓸까요?")){const keep={name:S.name,pin:S.pin,onboarded:true};S=Object.assign(DEFAULT_STATE(),d,{settings:Object.assign(DEFAULT_STATE().settings,d.settings||{})},keep);save();toast("불러왔어요");parent();}}catch(x){alert("올바른 백업 파일이 아니에요.");}};rd.readAsText(f);};
   $("#pinc").onclick=()=>pinSetup("🔑 비밀번호 바꾸기","새 비밀번호 4자리를 입력해 주세요. (취소하면 기존 비밀번호가 유지돼요)",pin=>{S.pin=pin;save();toast("비밀번호를 바꿨어요");});
   $("#reset").onclick=()=>{if(confirm("모든 진도, 포인트, 보상을 지울까요? 되돌릴 수 없어요.")&&confirm("정말 초기화할까요? (백업을 먼저 저장하는 것을 권장해요)")){const keep={name:S.name,pin:S.pin,onboarded:true,settings:S.settings};S=Object.assign(DEFAULT_STATE(),keep);save();toast("진도를 초기화했어요");home();}};
-  $("#upw").onclick=()=>{const u=curUser();if(!u)return;pinSetup("🔑 학습자 비밀번호 바꾸기",`${esc(u.name)}의 새 로그인 비밀번호 4자리를 입력해 주세요.`,async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();toast("학습자 비밀번호를 바꿨어요");});};
+  $("#upw").onclick=()=>{const u=curUser();if(!u)return;pinSetup("🔑 학습자 비밀번호 바꾸기",`${esc(u.name)}의 새 로그인 비밀번호 4자리를 입력해 주세요.`,async pw=>{u.pw=await hashPw(u.id,pw);touchUser(u);saveAcc();toast("학습자 비밀번호를 바꿨어요");});};
   $("#udel").onclick=()=>{const u=curUser();if(!u)return;
-    if(confirm(`학습자 "${u.name}"와 모든 진도·보상을 삭제할까요? 되돌릴 수 없어요.`)&&confirm("정말 삭제할까요?")){localStorage.removeItem(stateKey(u.id));ACC.users=ACC.users.filter(x=>x.id!==u.id);if(ACC.last===u.id)ACC.last=null;saveAcc();toast("삭제했어요");loginScreen();}};
+    if(confirm(`학습자 "${u.name}"와 모든 진도·보상을 삭제할까요? 되돌릴 수 없어요.`)&&confirm("정말 삭제할까요?")){localStorage.removeItem(stateKey(u.id));ACC.users=ACC.users.filter(x=>x.id!==u.id);ACC.deleted=[...(ACC.deleted||[]),u.id];if(ACC.last===u.id)ACC.last=null;KEY=null;saveAcc();toast("삭제했어요");loginScreen();}};
 }
 
 /* ========== 시작 ========== */
@@ -9508,27 +9593,40 @@ function loginScreen(){
       return `<button class="ucard" data-u="${u.id}"><div class="uav">${esc((u.name||"?").slice(0,1).toUpperCase())}</div><div class="un">${esc(u.name)}</div>
         <div class="small muted">✅ ${done}/90일 · ⭐ ${st.points||0}점</div>${ACC.last===u.id?'<span class="tag" style="margin-top:4px">최근</span>':""}</button>`;}).join("")}</div>
     <button class="btn coral big" id="signup">➕ 새 학습자 등록</button>
-    <p class="small muted" style="margin-top:14px">한 기기에서 여러 명이 각자 로그인해서 쓸 수 있어요. 진도·포인트·보상은 학습자마다 따로 저장돼요.<br>(이 기기의 브라우저에 저장돼요. 다른 기기로 옮길 땐 엄마 메뉴의 백업을 써 주세요.)</p>
+    ${Cloud.available()?`<div class="box ${Cloud.on?"mint":""}" style="margin-top:18px;text-align:left" id="cloudBox">${Cloud.on?
+      `<b>☁️ 클라우드 동기화 켜짐</b> <span class="small muted">(${esc(Cloud.email())})</span><div class="small" style="margin:4px 0 8px">이 구글 계정으로 연결한 모든 기기에서 같은 학습자와 진도가 보여요. <span id="cloudSt">${Cloud.label()}</span></div>
+       <button class="btn ghost sm" id="cSync">🔄 지금 동기화</button> <button class="btn ghost sm" id="cOff">연결 해제</button>`:
+      `<b>☁️ 다른 기기에서도 이어서 하기</b><div class="small" style="margin:4px 0 8px">엄마(보호자) 구글 계정으로 연결하면 학습자 목록과 진도가 클라우드에 저장돼서, 태블릿·PC 어디서 로그인해도 이어서 할 수 있어요. 기기마다 한 번만 연결하면 돼요.</div>
+       <button class="btn sm" id="cOn">G 구글 계정으로 연결</button>`}</div>`:""}
+    <p class="small muted" style="margin-top:14px">한 기기에서 여러 명이 각자 로그인해서 쓸 수 있어요. 진도·포인트·보상은 학습자마다 따로 저장돼요.<br>${Cloud.on?"(클라우드에도 자동으로 저장돼요.)":"(지금은 이 기기의 브라우저에만 저장돼요.)"}</p>
   </div>`;
   $("#signup").onclick=signup;
+  $("#cOn")&&($("#cOn").onclick=async()=>{const b=$("#cOn");b.disabled=true;b.textContent="연결 중…";
+    try{await Cloud.connect();toast("클라우드에 연결했어요");loginScreen();}
+    catch(e){console.warn(e);b.disabled=false;b.textContent="G 구글 계정으로 연결";
+      alert(/popup/i.test(String(e&&e.code))?"팝업이 막혔어요. 브라우저에서 팝업을 허용한 뒤 다시 눌러 주세요.":"연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.\n("+(e&&e.code||e)+")");}});
+  $("#cSync")&&($("#cSync").onclick=async()=>{await Cloud.pull();toast(Cloud.status==="ok"?"동기화했어요":"동기화하지 못했어요");loginScreen();});
+  $("#cOff")&&($("#cOff").onclick=async()=>{if(!confirm("이 기기의 클라우드 연결을 해제할까요? (이 기기와 클라우드의 데이터는 지워지지 않아요)"))return;await Cloud.disconnect();loginScreen();});
   document.querySelectorAll(".ucard").forEach(b=>b.onclick=()=>login(ACC.users.find(u=>u.id===b.dataset.u)));
 }
-function enterUser(u){
-  KEY=stateKey(u.id);S=load();if(!S.name)S.name=u.name;ACC.last=u.id;saveAcc();save();
+async function enterUser(u){
+  if(Cloud.on){toast("☁️ 최신 진도 불러오는 중…");await Cloud.pull();}
+  KEY=stateKey(u.id);S=load();ACC.last=u.id;localStorage.setItem(ACC_KEY,JSON.stringify(ACC));
+  if(!S.name){S.name=u.name;save();}
   home();
   if(!S.onboarded)momSetup();
   else setTimeout(()=>lily("talk",`Welcome back, ${S.name}!`,`다시 왔구나, ${S.name}! 오늘도 같이 해 보자!`),150);
 }
 function login(u){
   if(!u)return;
-  if(!u.pw){pinSetup(`🔑 ${esc(u.name)}의 비밀번호 만들기`,"로그인할 때 쓸 숫자 4자리 비밀번호를 정해 줘. (잊지 않게 기억해 둬!)",async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();enterUser(u);});return;}
+  if(!u.pw){pinSetup(`🔑 ${esc(u.name)}의 비밀번호 만들기`,"로그인할 때 쓸 숫자 4자리 비밀번호를 정해 줘. (잊지 않게 기억해 둬!)",async pw=>{u.pw=await hashPw(u.id,pw);touchUser(u);saveAcc();enterUser(u);});return;}
   const o=modal(`<div style="text-align:center"><div class="uav big">${esc(u.name.slice(0,1).toUpperCase())}</div><h2 style="margin-top:8px">${esc(u.name)}</h2></div>
     <p class="muted" style="text-align:center">내 비밀번호 4자리를 입력해 줘.</p>${PIN_HTML}
     <div class="row"><button class="btn ghost sm" data-forgot>비밀번호를 잊었어요</button><div class="sp"></div><button class="btn ghost sm" data-x>취소</button></div>`);
   $("[data-x]",o).onclick=()=>o.remove();
   pinInput(o,async(pw,ins)=>{if(await hashPw(u.id,pw)===u.pw){o.remove();enterUser(u);}else{$("p",o).textContent="비밀번호가 틀렸어. 다시 입력해 줘.";ins.forEach(x=>x.value="");ins[0].focus();}});
   $("[data-forgot]",o).onclick=()=>{o.remove();
-    const st=peekState(u.id);const reset=()=>pinSetup(`🔑 ${esc(u.name)}의 새 비밀번호`,"새 로그인 비밀번호 4자리를 정해 주세요.",async pw=>{u.pw=await hashPw(u.id,pw);saveAcc();toast("비밀번호를 새로 정했어요");enterUser(u);});
+    const st=peekState(u.id);const reset=()=>pinSetup(`🔑 ${esc(u.name)}의 새 비밀번호`,"새 로그인 비밀번호 4자리를 정해 주세요.",async pw=>{u.pw=await hashPw(u.id,pw);touchUser(u);saveAcc();toast("비밀번호를 새로 정했어요");enterUser(u);});
     if(st.pin){const m=modal(`<h2>👩 엄마 확인</h2><p class="muted">${esc(u.name)}의 비밀번호를 다시 정하려면 엄마 비밀번호 4자리를 입력해 주세요.</p>${PIN_HTML}<div class="row"><div class="sp"></div><button class="btn ghost sm" data-x>취소</button></div>`);
       $("[data-x]",m).onclick=()=>m.remove();
       pinInput(m,(pin,ins)=>{if(pin===st.pin){m.remove();reset();}else{$("p",m).textContent="엄마 비밀번호가 틀렸어요.";ins.forEach(x=>x.value="");ins[0].focus();}});}
@@ -9546,7 +9644,7 @@ function signup(){
     if(ACC.users.some(u=>u.name.toLowerCase()===name.toLowerCase())){toast("이미 있는 이름이야. 다른 이름을 써 줘");return;}
     o.remove();
     pinSetup(`🔑 ${esc(name)}의 로그인 비밀번호`,"다음에 로그인할 때 쓸 숫자 4자리 비밀번호를 정해 줘. (잊지 않게 기억해 둬!)",async pw=>{
-      const id=newId();const u={id,name,pw:null,created:todayStr()};u.pw=await hashPw(id,pw);ACC.users.push(u);saveAcc();
+      const id=newId();const u={id,name,pw:null,created:todayStr(),updatedAt:Date.now()};u.pw=await hashPw(id,pw);ACC.users.push(u);saveAcc();
       KEY=stateKey(id);S=DEFAULT_STATE();S.name=name;save();enterUser(u);});};
   $("#obgo",o).onclick=go;$("#obn",o).onkeydown=e=>{if(e.key==="Enter")go();};setTimeout(()=>$("#obn",o).focus(),50);
 }
@@ -9563,6 +9661,7 @@ function momSetup(){
   },{cancelable:false});
 }
 loginScreen();
+Cloud.init().then(()=>{if(!KEY)loginScreen();});
 </script>
 </body>
 </html>
